@@ -24,7 +24,7 @@
 // mf1.<commit8>.<n> with n persisted and reconciled against the venue's
 // order list on restart, so a crash never duplicates an order.
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 
 export const BASKET = [
   { symbol: 'SPY', weight: 0.120 },
@@ -103,7 +103,11 @@ function loadState() {
 }
 
 function saveState(state) {
-  writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), { mode: 0o600 });
+  // Atomic replace: a crash mid-write must not corrupt the state file and
+  // lose halt/tranche/locked flags.
+  const tmp = `${STATE_PATH}.tmp`;
+  writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+  renameSync(tmp, STATE_PATH);
 }
 
 async function api(path, opts = {}) {
@@ -202,6 +206,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Buy toward target notionals. First a 2-share probe per name so the fill
 // price sizes the remainder; names already held are topped up by value.
 async function buyToward(state, targets) {
+  let placed = 0;
+  let atTarget = 0;
   const held = new Map((await getPositions()).map((p) => [p.symbol, p]));
   const probes = [];
   for (const t of targets) {
@@ -209,7 +215,7 @@ async function buyToward(state, targets) {
     if (!pos && t.notional > 300) probes.push(t);
   }
   for (const t of probes) {
-    try { await placeOrder(state, { symbol: t.symbol, side: 'buy', qty: 2 }); }
+    try { await placeOrder(state, { symbol: t.symbol, side: 'buy', qty: 2 }); placed += 1; }
     catch (e) { log('probe failed', t.symbol, e.message); }
   }
   if (probes.length) await sleep(8000); // let probe fills settle into positions
@@ -219,23 +225,28 @@ async function buyToward(state, targets) {
     const price = pos && (pos.mark || pos.avg);
     if (!price) { log('no price for', t.symbol, '- skipping top-up this tranche'); continue; }
     const missing = t.notional - (pos ? pos.value : 0);
-    if (missing < 150) continue;
-    try { await placeOrder(state, { symbol: t.symbol, side: 'buy', qty: missing / price }); }
+    if (missing < 150) { atTarget += 1; continue; }
+    try { await placeOrder(state, { symbol: t.symbol, side: 'buy', qty: missing / price }); placed += 1; }
     catch (e) { log('buy failed', t.symbol, e.message); }
   }
+  // Caller only marks the tranche done when something actually traded or
+  // every name was already at target; otherwise the next poll retries.
+  return { placed, atTarget, total: targets.length };
 }
 
 async function sellFraction(state, fraction, why) {
   const positions = await getPositions();
-  if (!positions.length) { log(why, ': already flat'); return; }
+  if (!positions.length) { log(why, ': already flat'); return { failed: 0 }; }
+  let failed = 0;
   for (const p of positions) {
     if (p.qty <= 0) continue;
     const qty = Math.floor(p.qty * fraction * 1e6) / 1e6;
     if (qty < 1e-6) continue;
     try { await placeOrder(state, { symbol: p.symbol, side: 'sell', qty }); }
-    catch (e) { log('sell failed', p.symbol, e.message); }
+    catch (e) { failed += 1; log('sell failed', p.symbol, e.message); }
   }
-  log(why, ': sold fraction', fraction, 'of', positions.length, 'positions');
+  log(why, ': sold fraction', fraction, 'of', positions.length, 'positions, failed', failed);
+  return { failed };
 }
 
 function dayState(state, date, equity) {
@@ -305,9 +316,14 @@ async function tick(state) {
   // without carrying full gap risk.
   if (minsToClose <= 25) {
     if (!day.overnightTrim) {
-      if (session.keepOvernight === 0) await sellFraction(state, 1, 'session-end flatten');
-      else await sellFraction(state, 1 - session.keepOvernight, 'overnight half-trim');
-      day.overnightTrim = true; saveState(state);
+      // Only mark done when every sell was accepted; a rejected sell is
+      // retried on the next poll inside the flatten window, so the final
+      // session cannot end with a position stranded by one failed order.
+      const { failed } = session.keepOvernight === 0
+        ? await sellFraction(state, 1, 'session-end flatten')
+        : await sellFraction(state, 1 - session.keepOvernight, 'overnight half-trim');
+      if (failed === 0) { day.overnightTrim = true; saveState(state); }
+      else log('session-end sell failures', failed, '- retrying next poll, minsToClose', minsToClose.toFixed(1));
     }
     return;
   }
@@ -316,24 +332,31 @@ async function tick(state) {
   if (!day.trancheA && minsIn >= 5) {
     const targets = targetNotionals(day.startEquity, scale * 0.55);
     log('tranche A (55% of target) for', session.date);
-    await buyToward(state, targets);
-    day.trancheA = true; saveState(state);
+    const r = await buyToward(state, targets);
+    if (r.placed > 0 || r.atTarget === r.total) { day.trancheA = true; saveState(state); }
+    else log('tranche A placed nothing - retrying next poll');
     return;
   }
   if (day.trancheA && !day.trancheB && minsIn >= 50) {
     if (dayPnl > RISK.addOnlyAboveDayPnl && !day.trimmed) {
       const targets = targetNotionals(day.startEquity, scale);
       log('tranche B (to full target) for', session.date, 'dayPnl', (dayPnl * 100).toFixed(3) + '%');
-      await buyToward(state, targets);
+      const r = await buyToward(state, targets);
+      if (r.placed > 0 || r.atTarget === r.total) { day.trancheB = true; saveState(state); }
+      else log('tranche B placed nothing - retrying next poll');
     } else {
       log('tranche B skipped for', session.date, 'dayPnl', (dayPnl * 100).toFixed(3) + '% trimmed', day.trimmed);
+      day.trancheB = true; saveState(state);
     }
-    day.trancheB = true; saveState(state);
   }
 }
 
 async function main() {
   if (!KEY && !DRY) { console.error('CT_API_KEY is required'); process.exit(1); }
+  if (!DRY && !/^[0-9a-f]{8}$/.test(COMMIT8)) {
+    console.error('RACE_COMMIT8 must be the first 8 hex chars of the submitted commit, got:', COMMIT8);
+    process.exit(1);
+  }
   const state = loadState();
   log('bot start commit8', COMMIT8, 'gross', GROSS, 'dry', DRY, 'state', STATE_PATH);
   if (!DRY) await reconcileSeq(state);
