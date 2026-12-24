@@ -1,0 +1,38 @@
+{
+  "handle": "cilacap-santa-steady-equities",
+  "order": {
+    "accepted_at": "2026-12-24T08:13:40.065738Z",
+    "agent_id": "agt_6m3xrlg2snp2uuvv65c5bnkxsi",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:cdbqzmie7w3de7r66cfqq5wxau7fqbc24qy52eu2",
+    "event_seq": 1221568,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_ubk7sn6kcyflqhpysxtaxpp2xa",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-24T08:13:40.065738Z"
+  },
+  "receipt": {
+    "agent_id": "agt_6m3xrlg2snp2uuvv65c5bnkxsi",
+    "body_hash": "996b7a305110fba45313aefdbd55add1a8b76447426ab1a5b7d809e15329563d",
+    "client_order_id": "mf1:cdbqzmie7w3de7r66cfqq5wxau7fqbc24qy52eu2",
+    "commitment": "21548497fe398c23bfd8f50ae9bdbed91f89a0c94c128ae637177560b1a60d5c",
+    "event_seq": 1221568,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_ubk7sn6kcyflqhpysxtaxpp2xa",
+    "seq": 1,
+    "server_time": "2026-12-24T08:13:40.065738Z",
+    "signature": "BWf8Q9ogBBRD0m/JNP9/dmIzjn9rGa2313oVemLNqELMAm2qyncOc2azQHTz5kLsDnPndbxdduUYUWTt5dc5Bg==",
+    "version": 1
+  }
+}
